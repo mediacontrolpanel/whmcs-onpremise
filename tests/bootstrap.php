@@ -1,10 +1,6 @@
 <?php
 
-if (!function_exists('logModuleCall')) {
-    function logModuleCall()
-    {
-    }
-}
+require_once __DIR__ . '/module-log.php';
 
 if (!function_exists('encrypt')) {
     function encrypt($value)
