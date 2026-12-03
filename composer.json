@@ -18,7 +18,10 @@
       "php -l modules/servers/mediacp/hooks.php",
       "php -l modules/servers/mediacp/IXR_Library.php"
     ],
-    "test": "phpunit"
+    "test": [
+      "phpunit",
+      "@php tests/api-logging.php"
+    ]
   },
   "config": {
     "sort-packages": true

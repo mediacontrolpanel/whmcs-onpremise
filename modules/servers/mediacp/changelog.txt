@@ -14,6 +14,9 @@ https://www.mediacp.net/documentation/whmcs-integration-guide/
 #######################################################
 CHANGELOG
 #######################################################
+2026-10-23
+ - Fixed a module logging error on WHMCS 9.1 that interrupted provisioning actions and the daily Server Usage Stats task.
+
 2022-12-21
  - PHP 8.1 Compatibility
 
