@@ -66,4 +66,20 @@ final class MediaCpModuleTest extends TestCase
         $classServer = new IXR_ClassServer('.', true);
         self::assertInstanceOf(IXR_ClassServer::class, $classServer);
     }
+
+    public function testServerSyncMatchesProvisionedDomains(): void
+    {
+        $audio = ['plugin' => 'icecast_kh', 'portbase' => 8020, 'unique_id' => 'audio'];
+        $video = ['plugin' => 'NginxRtmp', 'portbase' => 8030, 'unique_id' => 'live'];
+        self::assertSame('panel.test:8020', mediacp_ServiceDomain('panel.test', $audio));
+        self::assertSame('live', mediacp_ServiceDomain('panel.test', $video));
+    }
+
+    public function testPackageChangeNeedsOnlyResourceLimits(): void
+    {
+        $args = ['maxuser' => 50, 'bitrate' => 128, 'quota' => '600MB', 'bandwidth' => '3GB'];
+        $options = mediacp_ProcessServiceOptions($args, []);
+        self::assertSame(600, $options['quota']);
+        self::assertSame(3072, $options['bandwidth']);
+    }
 }

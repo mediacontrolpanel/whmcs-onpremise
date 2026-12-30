@@ -736,35 +736,67 @@ if ( !class_exists("IXR_Value") ){
 		);
 		$return = mediacp_api( $api, $params );
 
-		if ( !$return['status'] ){
-			return 'ERROR: '.print_r($return,true);
-		}
+        if (!isset($return['usage']) || !is_array($return['usage'])) {
+            return 'ERROR: ' . ($return['error'] ?? 'Invalid MediaCP usage response');
+        }
 
+        $services = Capsule::table('mod_mediacp_fields as fields')
+            ->join('tblhosting as hosting', 'hosting.id', '=', 'fields.service_id')
+            ->where('hosting.server', $serverid)
+            ->whereIn('hosting.domainstatus', ['Active', 'Suspended', 'Pending'])
+            ->where('fields.ServiceID', '>', 0)
+            ->get(['fields.ServiceID', 'hosting.id', 'hosting.domain', 'hosting.username'])
+            ->groupBy('ServiceID');
 
+        $accounts = null;
+        foreach ($return['usage'] as $remoteId => $values) {
+            $matches = $services->get($remoteId);
+            if (!$matches) {
+                continue;
+            }
+            // Restored panels can reuse IDs. Resolve collisions against the current owner and domain.
+            if ($matches->count() > 1) {
+                if ($accounts === null) {
+                    $list = mediacp_api([
+                        'rpc' => 'admin.service_list',
+                        'args' => ['auth' => $serveraccesshash],
+                    ], $params);
+                    $accounts = array_column($list['data'] ?? [], null, 'id');
+                }
+                if (!isset($accounts[$remoteId])) {
+                    continue;
+                }
+                $account = $accounts[$remoteId];
+                $domain = mediacp_ServiceDomain($serverhostname, $account);
+                $matches = $matches->filter(function ($row) use ($account, $domain) {
+                    return $row->domain === $domain && $row->username === $account['user']['username'];
+                });
+            }
+            if ($matches->count() !== 1) {
+                continue;
+            }
+            Capsule::table('tblhosting')
+                ->where('server', $serverid)
+                ->where('id', $matches->first()->id)
+                ->update([
+                    'diskusage' => $values['DiskUsed'],
+                    'disklimit' => $values['DiskLimit'],
+                    'bwusage' => $values['TransferUsed'],
+                    'bwlimit' => $values['TransferLimit'],
+                    'lastupdate' => Capsule::raw('now()'),
+                ]);
+        }
+    }
 
-        # Now loop through results and update DB
-		foreach ($return['usage'] AS $serviceid=>$values) {
-			$service = Capsule::table('mod_mediacp_fields')->select('service_id')->where('ServiceID',$serviceid)->first();
-			if ( !$service ) continue;
-			try {
-				Capsule::table('tblhosting')
-				->where('id',$service->service_id)
-				->update([
-					'diskusage' 	=> $values['DiskUsed'],
-					'disklimit' 	=> $values['DiskLimit'],
-					'bwusage' 		=> $values['TransferUsed'],
-					'bwlimit' 		=> $values['TransferLimit'],
-					'lastupdate'	=> Capsule::raw('now()'),
+    function mediacp_ServiceDomain($hostname, $account)
+    {
+        if (in_array($account['plugin'], ['WowzaMedia', 'Flussonic', 'NginxRtmp'], true) && !empty($account['unique_id'])) {
+            return $account['unique_id'];
+        }
+        return $hostname . ':' . $account['portbase'];
+    }
 
-				]);
-			} catch (\Exception $e) {
-                // Handle any error which may occur
-			}
-		}
-
-	}
-
-	function mediacp_AdminServicesTabFieldsGet($params){
+    function mediacp_AdminServicesTabFieldsGet($params){
 		mediacp_checkTableCreation();
 		$data = (array) Capsule::table('mod_mediacp_fields')->where('service_id',$params['serviceid'])->first();
 
@@ -825,7 +857,8 @@ if ( !class_exists("IXR_Value") ){
 			quota
 		*/
 
-			/* CONFIGURABLE OPTIOSN & VALIDATION */
+			// Package changes supply resource limits without the original plugin fields.
+            $args += ['plugin' => '', 'sourceplugin' => 'No Source'];
 			$configoptions = $params['configoptions'] ?? [];
 			$customfields = $params['customfields'] ?? [];
 
@@ -1482,18 +1515,18 @@ if ( isset($configoptions['RTMP Service']) )			$args['customfields']['rtmpenable
             //$data = mymodule_call($params, 'listaccounts');
 
             foreach ($return['data'] as $account) {
-                #var_dump($account);exit;
+                $domain = mediacp_ServiceDomain($params['serverhostname'], $account);
             	$accounts[] = [
                     // The remote accounts email address
             		'email' => $account['user']['user_email'],
                     // The remote accounts username
             		'username' => $account['user']['username'],
                     // The remote accounts primary domain name
-            		'domain' => "{$params['serverhostname']}:{$account['portbase']}",
+                    'domain' => $domain,
                     // This can be one of the above fields or something different.
                     // In this example, the unique identifier is the domain name
                     //'uniqueIdentifier' => "{$account['slug']}",
-            		'uniqueIdentifier' => "{$params['serverhostname']}:{$account['portbase']}",
+                    'uniqueIdentifier' => $domain,
                     // The accounts package on the remote server
             		'product' => "default",
                     // The remote accounts primary IP Address
