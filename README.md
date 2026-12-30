@@ -4,10 +4,6 @@ Provision audio and video streaming services and reseller accounts on your own M
 
 **[Installation and configuration guide](https://www.mediacp.net/doc/admin-server-manual/billing/whmcs-integration-guide/)**
 
-## Compatibility
-
-Use module v1.2.2 or later with WHMCS 9.1. This release fixes a logging error that could interrupt provisioning and daily usage updates. Check the [WHMCS system requirements](https://docs.whmcs.com/9-1/installation-guide/system-requirements/) when choosing a PHP version.
-
 ## Installation and updates
 
 1. Download `whmcs-onpremise.zip` from the [latest release](https://github.com/mediacontrolpanel/whmcs-onpremise/releases/latest). If only source archives are available, extract the source ZIP and open its top-level directory.
