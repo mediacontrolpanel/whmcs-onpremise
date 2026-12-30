@@ -57,13 +57,4 @@ final class MediaCpModuleTest extends TestCase
         self::assertSame('Station One', $processed['unique_id']);
         self::assertSame('Main Feed', $processed['customfields']['shoutcast_streamname']);
     }
-
-    public function testLegacyIxrSubclassesConstructOnPhp8(): void
-    {
-        $multicall = new IXR_ClientMulticall('example.com', '/rpc.php', 80);
-        self::assertInstanceOf(IXR_ClientMulticall::class, $multicall);
-
-        $classServer = new IXR_ClassServer('.', true);
-        self::assertInstanceOf(IXR_ClassServer::class, $classServer);
-    }
 }

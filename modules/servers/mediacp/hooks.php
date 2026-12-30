@@ -170,7 +170,7 @@ add_hook('EmailPreSend', 1, function($vars) {
 			'mediacp_panel_url' => ($service->serverModel->secure=='on'?'https://':'http://') . $service->serverModel->hostname . ':' . ($service->serverModel->port?$service->serverModel->port:2020)
 		];
 
-		list($merge_fields['mediacp_host_address'],$merge_fields['mediacp_portbase']) = explode(':',$service->domain);
+		list($merge_fields['mediacp_host_address'],$merge_fields['mediacp_portbase']) = array_pad(explode(':', $service->domain, 2), 2, '');
 //PublishName
 		$merge_fields['mediacp_publish_name'] = $data['PublishName'] ?? '';
 		$merge_fields['mediacp_slug'] = mcp_str_slug($data['PublishName'] ?? '');

@@ -6,7 +6,6 @@
   "require": {
     "php": ">=7.4 <8.6",
     "ext-curl": "*",
-    "ext-xml": "*",
     "ext-mbstring": "*"
   },
   "require-dev": {
@@ -14,9 +13,12 @@
   },
   "scripts": {
     "lint": [
-      "php -l modules/servers/mediacp/mediacp.php",
       "php -l modules/servers/mediacp/hooks.php",
-      "php -l modules/servers/mediacp/IXR_Library.php"
+      "php -l modules/servers/mediacp/lib/MetricsProvider.php",
+      "php -l modules/servers/mediacp/lib/Overview.php",
+      "php -l modules/servers/mediacp/lib/Panel.php",
+      "php -l modules/servers/mediacp/lib/Usage.php",
+      "php -l modules/servers/mediacp/mediacp.php"
     ],
     "test": [
       "phpunit",

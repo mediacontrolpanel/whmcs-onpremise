@@ -1,58 +1,28 @@
 <?php
-
-// Run separately so the module loads the test transport in place of the XML-RPC library.
-require_once __DIR__ . '/module-log.php';
-
-class IXR_Value {}
-
-class IXR_Client
-{
-    private $scenario;
-
-    public function query($method, $args)
-    {
-        $this->scenario = $method;
-        return $method === 'success';
-    }
-
-    public function getResponse()
-    {
-        return ['status' => 'success', 'usage' => 42];
-    }
-
-    public function getErrorMessage()
-    {
-        return $this->scenario === 'redirect'
-            ? 'transport error - HTTP status was redirect'
-            : 'connection failed';
-    }
-
-    public function getErrorCode()
-    {
-        return 500;
+// Simulate cURL in the module namespace without sending credentials to a server.
+namespace MediaCP\WHMCS {
+    function curl_init($url) { return new \stdClass(); }
+    function curl_setopt_array($handle, $options) { $handle->options = $options; }
+    function curl_setopt($handle, $key, $value) { $handle->options[$key] = $value; }
+    function curl_getinfo($handle, $key) { return 200; }
+    function curl_errno($handle) { return 0; }
+    function curl_exec($handle) {
+        if (!in_array('Authorization: Bearer test-token', $handle->options[CURLOPT_HTTPHEADER], true)
+            || $handle->options[CURLOPT_POSTFIELDS] !== 'password=test-secret') {
+            throw new \RuntimeException('Unexpected authentication or body.');
+        }
+        return '{"status":"success","private":"test-private"}';
     }
 }
-
-require_once __DIR__ . '/../modules/servers/mediacp/mediacp.php';
-
-$params = ['serverhostname' => 'example.test', 'serverport' => 2020, 'serversecure' => false];
-$expectedResults = [
-    'success' => ['status' => 'success', 'usage' => 42],
-    'invalid-key' => [
-        'status' => 'failed',
-        'error' => 'The provided API key for the server is not valid. Refer to https://www.mediacp.net/documentation/whmcs-integration-guide/',
-    ],
-    'redirect' => ['status' => 'failed', 'error' => 'There is a license issue with your MediaCP license at this address of example.test'],
-    'transport-error' => ['status' => 'failed', 'error' => 'connection failed'],
-];
-
-foreach ($expectedResults as $scenario => $expected) {
-    $api = [
-        'rpc' => $scenario,
-        'args' => ['auth' => $scenario === 'invalid-key' ? 'short' : str_repeat('x', 24)],
-        'path' => 'example.test',
-    ];
-    if (mediacp_api($api, $params) !== $expected) {
-        throw new RuntimeException("Unexpected API result for $scenario");
+namespace {
+    function logModuleCall($module, $action, $request, $response, $processed = '', array $replaceVars = []) {
+        $GLOBALS['record'] = json_encode(func_get_args());
     }
+    require __DIR__ . '/bootstrap.php';
+    $panel = new MediaCP\WHMCS\Panel(['serversecure' => true, 'serverhostname' => 'panel.example', 'serveraccesshash' => 'test-token']);
+    $panel->request('user/update-account/1', ['password' => 'test-secret']);
+    if (empty($record) || strpos($record, 'HTTP 200') === false || strpos($record, 'test-') !== false) {
+        throw new RuntimeException('Module log must include status only.');
+    }
+    echo "REST logging passed\n";
 }
