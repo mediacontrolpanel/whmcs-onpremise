@@ -58,21 +58,12 @@ final class MediaCpModuleTest extends TestCase
         self::assertSame('Main Feed', $processed['customfields']['shoutcast_streamname']);
     }
 
-    public function testLegacyIxrSubclassesConstructOnPhp8(): void
-    {
-        $multicall = new IXR_ClientMulticall('example.com', '/rpc.php', 80);
-        self::assertInstanceOf(IXR_ClientMulticall::class, $multicall);
-
-        $classServer = new IXR_ClassServer('.', true);
-        self::assertInstanceOf(IXR_ClassServer::class, $classServer);
-    }
-
     public function testServerSyncMatchesProvisionedDomains(): void
     {
         $audio = ['plugin' => 'icecast_kh', 'portbase' => 8020, 'unique_id' => 'audio'];
         $video = ['plugin' => 'NginxRtmp', 'portbase' => 8030, 'unique_id' => 'live'];
-        self::assertSame('panel.test:8020', mediacp_ServiceDomain('panel.test', $audio));
-        self::assertSame('live', mediacp_ServiceDomain('panel.test', $video));
+        self::assertSame('panel.test:8020', \MediaCP\WHMCS\Panel::domain($audio, 'panel.test'));
+        self::assertSame('live', \MediaCP\WHMCS\Panel::domain($video, 'panel.test'));
     }
 
     public function testPackageChangeNeedsOnlyResourceLimits(): void

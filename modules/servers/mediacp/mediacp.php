@@ -1,14 +1,13 @@
 <?php
 use WHMCS\Database\Capsule;
+use MediaCP\WHMCS\Panel;
+use MediaCP\WHMCS\Usage;
 
+require_once __DIR__ . '/lib/Panel.php';
+require_once __DIR__ . '/lib/Usage.php';
+require_once __DIR__ . '/lib/Overview.php';
 
-/** Ensure XMLRPC class is not already included **/
-if ( !class_exists("IXR_Value") ){
-	include_once('IXR_Library.php');
-}
-
-
-	/**
+/**
 	 * Define module related meta data.
 	 *
 	 * Values returned here are used to determine module related abilities and
@@ -45,7 +44,7 @@ if ( !class_exists("IXR_Value") ){
 				"Type" => "dropdown",
 				"Size" => "28",
 				"Options" => [
-					"Shoutcast 2" => "Shoutcst 2",
+					"Shoutcast 2" => "Shoutcast 2",
 					"Shoutcast 198" => "Shoutcast 198",
 					"Icecast 2" => "Icecast 2",
 					"Icecast 2 KH" => "Icecast 2 KH",
@@ -95,7 +94,7 @@ if ( !class_exists("IXR_Value") ){
 				"FriendlyName" => "Limit Data Transfer",
 				"Type" => "text",
 				"Size" => "28",
-				"Description" => "",
+				"Description" => "Enter 0 for unlimited monthly transfer or a value such as 1GB.",
 				"Default" => "2TB",
 				'SimpleMode' => true,
 
@@ -137,666 +136,17 @@ if ( !class_exists("IXR_Value") ){
 	}
 
 	function mediacp_GetConfiguration($params){
-
-		mediacp_DetectUpgradeServiceID($params);
-
 		$int = 1;
 		$DefaultArray = mediacp_ConfigOptions();
 		$ConfigArray = array();
 		foreach( $DefaultArray as $option => $arr){
-			$ConfigArray[$option] = $params['configoption'. $int];
+			$ConfigArray[$option] = $params['configoption'. $int] ?? '';
 			$int++;
 		}
 		return $ConfigArray;
 	}
 
-	function mediacp_CreateAccount($params){
-		mediacp_checkAndUpdateDatabase();
-
-		$Config = mediacp_GetConfiguration($params);
-		$ServiceData = mediacp_AdminServicesTabFieldsGet($params);
-
-		# Check if account already created
-		if ( $params['status'] == 'Active' ){
-			return "WHMCS service status is Active, please Terminate or set status to Terminated, then try again.";
-		}
-
-		if ( !empty($ServiceData['ServiceID']) ){
-			mediacp_TerminateAccount($params);
-		}
-
-		# Check User Account
-		$username = empty($Config['usernametype']) || $Config['usernametype'] == 'Shared Client Email' ?
-		trim($params['clientsdetails']['email']) :
-		(
-            empty($params['username']) ? // If username is empty, then it's because WHMCS "Enable random usernames" is not enabled; we should use part of the email as username instead
-            substr(preg_replace("/[^a-zA-Z0-9]+/", "", $params['clientsdetails']['email']),0,8) . substr(uniqid(),8,12) :
-            trim($params['username'])
-        );
-
-		$password = empty($Config['usernametype']) || $Config['usernametype'] == 'Shared Client Email' ? mediacp_getClientPassword($params['userid']) : trim($params['password']);
-		$hash = SHA1($username . $password);
-
-		$api = array(
-			"rpc"		=> "admin.user_create",
-			"args"		=> array(
-				"auth"			=> $params['serveraccesshash'],
-				"username"		=> $username,
-				"hash"			=> $hash,
-				"user_email"	=> trim($params['clientsdetails']['email']),
-				"name"			=> trim($params['clientsdetails']['firstname']) . " " . trim($params['clientsdetails']['lastname']),
-				"contact_number"=> trim($params['clientsdetails']['phonenumber'])
-			)
-		);
-
-			# Reseller Account?
-		if ( !empty($Config['resellerplan']) && is_numeric($Config['resellerplan']) ){
-			$api['args']['reseller_plan'] = $Config['resellerplan'];
-		}
-
-			# Execute API
-		$return = mediacp_api( $api, $params );
-
-			# If user account exists and reseller plan specified, then update user account with reseller plan
-		if ( $return['status'] != 'success' && $return['error'] == 'User account already exists' && !empty($Config['resellerplan']) && is_numeric($Config['resellerplan']) ){
-			$return = mediacp_api( $api, [
-				"rpc"		=> "admin.user_update",
-				"args"		=> [
-					"auth"			=> $params['serveraccesshash'],
-					"username"		=> $username,
-					"hash"			=> $hash,
-					"user_email"	=> trim($params['clientsdetails']['email']),
-					"name"			=> trim($params['clientsdetails']['firstname']) . " " . trim($params['clientsdetails']['lastname']),
-					"contact_number"=> trim($params['clientsdetails']['phonenumber']),
-					"reseller_plan" => $Config['resellerplan']
-				]
-			]);
-		}
-
-            # if no reseller plan specified, return that user already exists error
-		if ( $return['status'] != 'success' && $return['error'] != 'User account already exists' ){
-			return $return['error'];
-		}
-
-			# Update WHMCS Username & Password Fields
-		Capsule::table('tblhosting')
-			->where('id', $params["accountid"])
-			->update([
-				'username' => $username,
-				'password' => encrypt($password),
-			]);
-
-
-
-		mediacp_AdminServicesTabFieldsUpdate($params, array("CustomerID"=>$return['id']));
-		$ServiceData['CustomerID'] = $return['id'];
-
-
-		# Reseller Account?
-		if ( !empty($Config['resellerplan']) && is_numeric($Config['resellerplan']) ){
-			return 'success';
-		}
-
-
-		# Service Creation
-		$api = array(
-			"path"		=> $params['serverhostname'],
-			"rpc"		=> "admin.service_create",
-			"args"		=> array(
-				"auth"			=> $params['serveraccesshash'],
-				"plan"			=> false,
-				"rpc_extra"		=> 1,
-				"userid"		=> $ServiceData['CustomerID'],
-
-				"password"		=> $password,
-				"adminpassword"	=> $password,
-				"plugin"		=> $Config['serviceplugin'],
-				"sourceplugin"	=> $Config['sourceplugin'],
-				"maxuser"		=> $Config['connections'],
-				"bitrate"		=> $Config['bitrate'],
-				"bandwidth"		=> $Config['transfer'],
-				"quota"			=> $Config['diskusage']
-			)
-		);
-
-		# Icecast source password
-		if ( $api['args']['plugin'] == 'icecast' || $api['args']['plugin'] == 'icecast_kh'){
-			unset($api['args']['password']);
-			$api['args']['customfields']['source_password'] = $password;
-		}
-
-		# Video Service Type
-		if ( $Config['serviceplugin'] == 'Wowza Streaming Engine' || $Config['serviceplugin'] == 'Flussonic' || $Config['serviceplugin'] == 'NginxRtmp' ){
-			$api['args']['customfields']['servicetype'] = $Config['servicetype'];
-		}
-
-		# Configurable Options
-		$api['args'] = mediacp_ProcessServiceOptions($api['args'], $params);
-
-		# Custom Field: Publish Name
-		if ( isset($params['customfields']['Service Name']) )	$api['args']['unique_id'] = $params['customfields']['Service Name'];
-		if ( isset($params['customfields']['Publish Name']) )	$api['args']['unique_id'] = $params['customfields']['Publish Name'];
-
-		# If Publish name already specified then try to use that
-		if ( !empty($ServiceData['PublishName']) && strlen($ServiceData['PublishName']) > 3 ){
-			$api['args']['unique_id'] = $ServiceData['PublishName'];
-		}
-
-        # Random combination for Video Services if no unique_id specified
-		if ( empty($api['args']['unique_id']) && in_array($api['args']['plugin'], ['WowzaMedia','Flussonic','NginxRtmp']) ){
-			$api['args']['unique_id'] = mediacp_generateStrongPassword(10,false,'l');
-		}
-
-
-
-		# Custom Field: Wowza: Shoutcast Address
-
-
-		###########################
-
-		$return = mediacp_api($api,$params);
-
-		if ( $return['status'] != 'success' ){
-			return "ERROR: " . $return['error'];
-		}
-
-		# Update CustomField ServiceID for tracking
-		mediacp_AdminServicesTabFieldsUpdate($params, array("ServiceID"=>$return['id']));
-		mediacp_AdminServicesTabFieldsUpdate($params, array("PublishName"=>$return['serverData']['unique_id']));
-
-		$domain = in_array($api['args']['plugin'], ['WowzaMedia','Flussonic','NginxRtmp']) ? $return['serverData']['unique_id'] : ($params['serverhostname'] .':'. $return['portbase']);
-
-		Capsule::table('tblhosting')
-			->where('id', $params["accountid"])
-			->update([
-				'domain' => $domain,
-				'dedicatedip' => $params['serverip'],
-			]);
-		return 'success';
-
-	}
-
-	function mediacp_TerminateAccount($params) {
-
-		$Config = mediacp_GetConfiguration($params);
-		$ServiceData = mediacp_AdminServicesTabFieldsGet($params);
-
-        # Handle Reseller Account Termination
-        if ( !empty($Config['resellerplan']) && is_numeric($Config['resellerplan']) ){
-            $return = mediacp_api(array(
-                "path"		=> $params['serverhostname'],
-                "rpc"		=> "admin.user_remove",
-                "args"		=> array(
-                    "auth"			=> $params['serveraccesshash'],
-                    "userid"	=> $ServiceData['CustomerID'],
-                )
-            ), $params );
-            if ( $return['status'] != 'success' && $return['error'] != 'Could not locate service' ){
-                return $return['error'];
-            }
-        }
-
-		# Delete Media Service
-		if ( !empty($ServiceData['ServiceID']) ){
-			$api = array(
-				"path"		=> $params['serverhostname'],
-				"rpc"		=> "admin.service_remove",
-				"args"		=> array(
-					"auth"			=> $params['serveraccesshash'],
-					"serverid"		=> $ServiceData['ServiceID'],
-				)
-			);
-
-			$return = mediacp_api( $api, $params );
-
-			if ( $return['status'] != 'success' && $return['error'] != 'Could not locate service' ){
-				return $return['error'];
-			}
-		}
-
-		mediacp_AdminServicesTabFieldsUpdate($params, array("CustomerID"=>0));
-		mediacp_AdminServicesTabFieldsUpdate($params, array("ServiceID"=>0));
-
-
-		return 'success';
-
-	}
-
-	function mediacp_SuspendAccount($params) {
-
-		$Config = mediacp_GetConfiguration($params);
-		$ServiceData = mediacp_AdminServicesTabFieldsGet($params);
-
-		# Suspend Reseller Account
-		if ( !empty($Config['resellerplan']) && is_numeric($Config['resellerplan']) ){
-
-			# Attempt to suspend all services
-			$api = array(
-				"path"		=> $params['serverhostname'],
-				"rpc"		=> "admin.user_suspend_services",
-				"args"		=> array(
-					"auth"			=> $params['serveraccesshash'],
-					"userid"		=> $ServiceData['CustomerID']
-
-				)
-			);
-			$return = mediacp_api( $api, $params );
-
-			$api = array(
-				"path"		=> $params['serverhostname'],
-				"rpc"		=> "admin.user_update",
-				"args"		=> array(
-					"auth"			=> $params['serveraccesshash'],
-					"userid"		=> $ServiceData['CustomerID'],
-					"activated"		=> 0
-
-				)
-			);
-			$return = mediacp_api( $api, $params );
-
-			if ( $return['status'] != 'success' ){
-				return $return['error'];
-			}
-			return 'success';
-		}
-
-		# Suspend Media Service
-		$api = array(
-			"path"		=> $params['serverhostname'],
-			"rpc"		=> "admin.service_suspend",
-			"args"		=> array(
-				"auth"			=> $params['serveraccesshash'],
-				"ServerID"		=> $ServiceData['ServiceID'],
-				"Reason"		=> $params['suspendreason'],
-				"Days"			=> 9999999999999
-
-			)
-		);
-		$return = mediacp_api( $api, $params );
-
-		if ( $return['status'] != 'success' ){
-			return $return['error'];
-		}
-
-		return 'success';
-	}
-
-	function mediacp_UnsuspendAccount($params) {
-
-		$Config = mediacp_GetConfiguration($params);
-		$ServiceData = mediacp_AdminServicesTabFieldsGet($params);
-
-		# Suspend Reseller Account
-		if ( !empty($Config['resellerplan']) && is_numeric($Config['resellerplan']) ){
-
-
-			# Attempt to unsuspend all services
-			$api = array(
-				"path"		=> $params['serverhostname'],
-				"rpc"		=> "admin.user_unsuspend_services",
-				"args"		=> array(
-					"auth"			=> $params['serveraccesshash'],
-					"userid"		=> $ServiceData['CustomerID']
-
-				)
-			);
-			$return = mediacp_api( $api, $params );
-
-			$api = array(
-				"path"		=> $params['serverhostname'],
-				"rpc"		=> "admin.user_update",
-				"args"		=> array(
-					"auth"			=> $params['serveraccesshash'],
-					"userid"		=> $ServiceData['CustomerID'],
-					"activated"		=> 1
-
-				)
-			);
-			$return = mediacp_api( $api, $params );
-
-			if ( $return['status'] != 'success' ){
-				return $return['error'];
-			}
-			return 'success';
-		}
-
-		# Suspend Media Service
-		$api = array(
-			"path"		=> $params['serverhostname'],
-			"rpc"		=> "admin.service_unsuspend",
-			"args"		=> array(
-				"auth"			=> $params['serveraccesshash'],
-				"ServerID"		=> $ServiceData['ServiceID'],
-				"start"			=> $params['suspendreason']
-
-			)
-		);
-		$return = mediacp_api( $api, $params );
-
-		if ( $return['status'] != 'success' ){
-			return $return['error'];
-		}
-
-		return 'success';
-	}
-
-	function mediacp_ChangePassword($params) {
-
-		$Config = mediacp_GetConfiguration($params);
-		$ServiceData = mediacp_AdminServicesTabFieldsGet($params);
-
-		$username = empty($Config['usernametype']) || $Config['usernametype'] == 'Shared Client Email' ? trim($params['clientsdetails']['email']) : trim($params['username']);
-		$password = trim($params['password']);
-
-		$hash = SHA1($username . $password);
-
-		$api = array(
-			"path"		=> $params['serverhostname'],
-			"rpc"		=> "admin.user_update",
-			"args"		=> array(
-				"auth"			=> $params['serveraccesshash'],
-				"userid"		=> $ServiceData['CustomerID'],
-				"hash"			=> $hash
-
-			)
-		);
-		$return = mediacp_api( $api, $params );
-
-		if ( $return['status'] != 'success' ){
-			return $return['error'];
-		}
-
-		# Update Shared Password
-		if ( empty($Config['usernametype']) || $Config['usernametype'] == 'Shared Client Email' ){
-			mediacp_updateClientPassword($ServiceData['CustomerID'], $password);
-		}
-
-		return 'success';
-	}
-
-	function mediacp_ChangePackage($params) {
-
-		$Config = mediacp_GetConfiguration($params);
-		$ServiceData = mediacp_AdminServicesTabFieldsGet($params);
-
-		$api = array(
-			"path"		=> $params['serverhostname'],
-			"rpc"		=> "admin.service_update",
-			"args"		=> array(
-				"auth"			=> $params['serveraccesshash'],
-				"ServerID"		=> $ServiceData['ServiceID'],
-				"maxuser"		=> $Config['connections'],
-				"bitrate"		=> $Config['bitrate'],
-				"bandwidth"		=> $Config['transfer'],
-				"quota"			=> $Config['diskusage']
-			)
-		);
-		$api['args'] = mediacp_ProcessServiceOptions($api['args'], $params);
-
-		# Unsupported Fields (will cause issues if changed after creation)
-		unset($api['args']['plugin']);
-		unset($api['args']['sourceplugin']);
-		unset($api['args']['customfields']['servicetype']);
-
-		$return = mediacp_api( $api, $params );
-
-		if ( $return['status'] != 'success' ){
-			return $return['error'];
-		}
-
-		return 'success';
-
-	}
-
-	function mediacp_ClientArea($params) {
-
-		$panelUrl = mediacp_get_panel_url($params);
-		# Output can be returned like this, or defined via a clientarea.tpl template file (see docs for more info)
-
-		$code = '<form action="'.$panelUrl['url'].'" method="post" target="_blank">
-		<input type="hidden" name="username" value="'.$params["username"].'" />
-		<input type="hidden" name="user_password" value="'.$params["password"].'" />
-		<input type="submit" class="btn btn-primary" value="Login to Control Panel" />
-		</form>';
-		return $code;
-
-	}
-
-	function mediacp_AdminLink($params) {
-
-		$panelUrl = mediacp_get_panel_url($params);
-		$code = '<form action="'.$panelUrl['url'].'" method="post" target="_blank">
-		<input type="hidden" name="username" value="'.$params["serverusername"].'" />
-		<input type="hidden" name="user_password" value="'.$params["serverpassword"].'" />
-		<input type="submit" value="Login to Control Panel" />
-		</form>';
-		return $code;
-
-	}
-
-	function mediacp_LoginLink($params) {
-		$panelUrl = mediacp_get_panel_url($params);
-
-		$Config = mediacp_GetConfiguration($params);
-		$ServiceData = mediacp_AdminServicesTabFieldsGet($params);
-
-		echo "<a href=\"".$panelUrl["url"]."/?page=admin&m=servers&action=view&id=".$ServiceData["ServiceID"]."\" target=\"_blank\" style=\"color:#cc0000\">view media service</a> - ";
-		echo "<a href=\"".$panelUrl["url"]."/?page=admin&m=users&action=login&id=".$ServiceData["CustomerID"]."\" target=\"_blank\" style=\"color:#cc0000\">login to customer account</a>";
-
-	}
-
-	function mediacp_restart($params) {
-
-		$Config = mediacp_GetConfiguration($params);
-		$ServiceData = mediacp_AdminServicesTabFieldsGet($params);
-
-		# Restart Media Service
-		$api = array(
-			"path"		=> $params['serverhostname'],
-			"rpc"		=> "service.restart",
-			"args"		=> array(
-				"auth"			=> $params['serveraccesshash'],
-				"ServerID"		=> $ServiceData['ServiceID']
-
-			)
-		);
-		$return = mediacp_api( $api, $params );
-
-		if ( $return['status'] != 'success' && $return['status'] != 'queued' ){
-			return 'ERROR: '.print_r($return,true);
-		}
-
-		return 'success';
-	}
-
-	function mediacp_stop($params) {
-
-		$Config = mediacp_GetConfiguration($params);
-		$ServiceData = mediacp_AdminServicesTabFieldsGet($params);
-
-		# Restart Media Service
-		$api = array(
-			"path"		=> $params['serverhostname'],
-			"rpc"		=> "service.stop",
-			"args"		=> array(
-				"auth"			=> $params['serveraccesshash'],
-				"ServerID"		=> $ServiceData['ServiceID']
-
-			)
-		);
-		$return = mediacp_api( $api, $params );
-
-		if ( $return['status'] != 'success' && $return['status'] != 'queued' ){
-			return 'ERROR: '.print_r($return,true);
-		}
-
-		return 'success';
-	}
-
-	function mediacp_restartsource($params) {
-
-		$Config = mediacp_GetConfiguration($params);
-		$ServiceData = mediacp_AdminServicesTabFieldsGet($params);
-
-		# Restart Media Service
-		$api = array(
-			"path"		=> $params['serverhostname'],
-			"rpc"		=> "source.restart",
-			"args"		=> array(
-				"auth"			=> $params['serveraccesshash'],
-				"ServerID"		=> $ServiceData['ServiceID']
-
-			)
-		);
-		$return = mediacp_api( $api, $params );
-
-		if ( $return['status'] != 'success' && $return['status'] != 'queued' ){
-			return 'ERROR: '.print_r($return,true);
-		}
-
-		return 'success';
-	}
-	function mediacp_stopsource($params) {
-
-		$Config = mediacp_GetConfiguration($params);
-		$ServiceData = mediacp_AdminServicesTabFieldsGet($params);
-
-		# Restart Media Service
-		$api = array(
-			"path"		=> $params['serverhostname'],
-			"rpc"		=> "source.stop",
-			"args"		=> array(
-				"auth"			=> $params['serveraccesshash'],
-				"ServerID"		=> $ServiceData['ServiceID']
-
-			)
-		);
-		$return = mediacp_api( $api, $params );
-
-		if ( $return['status'] != 'success' && $return['status'] != 'queued' ){
-			return 'ERROR: '.print_r($return,true);
-		}
-
-		return 'success';
-	}
-
-	function mediacp_ClientAreaCustomButtonArray() {
-		$buttonarray = array(
-			"Restart Service" => "restart",
-			"Stop Service" => "stop",
-			"Restart Source" => "restartsource",
-			"Stop Source" => "stopsource",
-		);
-		return $buttonarray;
-	}
-
-	function mediacp_AdminCustomButtonArray() {
-		$buttonarray = array(
-			"Restart" => "restart",
-			"Stop" => "stop",
-			"Restart Source" => "restartsource",
-			"Stop Source" => "stopsource",
-			"Update Usage" => "UsageUpdate",
-		);
-		return $buttonarray;
-	}
-	/*
-	function mediacp_extrapage($params) {
-		$pagearray = array(
-		 'templatefile' => 'example',
-		 'breadcrumb' => ' > <a href="#">Example Page</a>',
-		 'vars' => array(
-			'var1' => 'demo1',
-			'var2' => 'demo2',
-		 ),
-		);
-		return $pagearray;
-	}*/
-
-	function mediacp_UsageUpdate($params) {
-
-		#$Config = mediacp_GetConfiguration($params);
-
-		$serverid = $params['serverid'];
-		$serverhostname = $params['serverhostname'];
-		$serverip = $params['serverip'];
-		$serverusername = $params['serverusername'];
-		$serverpassword = $params['serverpassword'];
-		$serveraccesshash = $params['serveraccesshash'];
-		$serversecure = $params['serversecure'];
-
-		# Run connection to retrieve usage for all domains/accounts on $serverid
-		$api = array(
-			"path"		=> $params['serverhostname'],
-			"rpc"		=> "admin.service_usage",
-			"args"		=> array(
-				"auth"			=> $params['serveraccesshash']
-
-			)
-		);
-		$return = mediacp_api( $api, $params );
-
-        if (!isset($return['usage']) || !is_array($return['usage'])) {
-            return 'ERROR: ' . ($return['error'] ?? 'Invalid MediaCP usage response');
-        }
-
-        $services = Capsule::table('mod_mediacp_fields as fields')
-            ->join('tblhosting as hosting', 'hosting.id', '=', 'fields.service_id')
-            ->where('hosting.server', $serverid)
-            ->whereIn('hosting.domainstatus', ['Active', 'Suspended', 'Pending'])
-            ->where('fields.ServiceID', '>', 0)
-            ->get(['fields.ServiceID', 'hosting.id', 'hosting.domain', 'hosting.username'])
-            ->groupBy('ServiceID');
-
-        $accounts = null;
-        foreach ($return['usage'] as $remoteId => $values) {
-            $matches = $services->get($remoteId);
-            if (!$matches) {
-                continue;
-            }
-            // Restored panels can reuse IDs. Resolve collisions against the current owner and domain.
-            if ($matches->count() > 1) {
-                if ($accounts === null) {
-                    $list = mediacp_api([
-                        'rpc' => 'admin.service_list',
-                        'args' => ['auth' => $serveraccesshash],
-                    ], $params);
-                    $accounts = array_column($list['data'] ?? [], null, 'id');
-                }
-                if (!isset($accounts[$remoteId])) {
-                    continue;
-                }
-                $account = $accounts[$remoteId];
-                $domain = mediacp_ServiceDomain($serverhostname, $account);
-                $matches = $matches->filter(function ($row) use ($account, $domain) {
-                    return $row->domain === $domain && $row->username === $account['user']['username'];
-                });
-            }
-            if ($matches->count() !== 1) {
-                continue;
-            }
-            Capsule::table('tblhosting')
-                ->where('server', $serverid)
-                ->where('id', $matches->first()->id)
-                ->update([
-                    'diskusage' => $values['DiskUsed'],
-                    'disklimit' => $values['DiskLimit'],
-                    'bwusage' => $values['TransferUsed'],
-                    'bwlimit' => $values['TransferLimit'],
-                    'lastupdate' => Capsule::raw('now()'),
-                ]);
-        }
-    }
-
-    function mediacp_ServiceDomain($hostname, $account)
-    {
-        if (in_array($account['plugin'], ['WowzaMedia', 'Flussonic', 'NginxRtmp'], true) && !empty($account['unique_id'])) {
-            return $account['unique_id'];
-        }
-        return $hostname . ':' . $account['portbase'];
-    }
-
-    function mediacp_AdminServicesTabFieldsGet($params){
+	function mediacp_AdminServicesTabFieldsGet($params){
 		mediacp_checkTableCreation();
 		$data = (array) Capsule::table('mod_mediacp_fields')->where('service_id',$params['serviceid'])->first();
 
@@ -879,7 +229,7 @@ if ( !class_exists("IXR_Value") ){
 				case 'Icecast':
 				case 'Icecast 2':
 				$args['plugin'] = 'icecast';
-				$args['customfields']['source_password'] = $args['password'];
+				if (isset($args['password'])) $args['customfields']['source_password'] = $args['password'];
 				$args['password'] = mediacp_generatePassword();
 				unset($args['adminpassword']);
 				break;
@@ -887,7 +237,7 @@ if ( !class_exists("IXR_Value") ){
 				case 'Icecast KH':
 				case 'Icecast 2 KH':
 				$args['plugin'] = 'icecast_kh';
-				$args['customfields']['source_password'] = $args['password'];
+				if (isset($args['password'])) $args['customfields']['source_password'] = $args['password'];
 				$args['password'] = mediacp_generatePassword();
 				unset($args['adminpassword']);
 				break;
@@ -1076,7 +426,7 @@ if ( !class_exists("IXR_Value") ){
 			# Historical Reporting
 			if ( isset($configoptions['Reporting']) )				$args['customfields']['reporting'] = (strtolower($configoptions['Reporting'])=='yes'?'Enabled':'Disabled');
 			if ( isset($configoptions['Historical Reporting']) )	$args['customfields']['reporting'] = (strtolower($configoptions['Historical Reporting'])=='yes'?'Enabled':'Disabled');
-			if ( isset($configoptions['Advanced Reporting']) )		$args['customfields']['reporting'] = (strtolower($configoptions[' AdvancedReporting'])=='yes'?'Enabled':'Disabled');
+			if ( isset($configoptions['Advanced Reporting']) )		$args['customfields']['reporting'] = (strtolower($configoptions['Advanced Reporting'])=='yes'?'Enabled':'Disabled');
 
 			# ICES 0.4 SOURCE REENCODE
 			if ( isset($configoptions['Source Reencode']) )			$args['customfields']['ices_reencode'] = $configoptions['Source Reencode'];
@@ -1260,62 +610,6 @@ if ( isset($configoptions['RTMP Service']) )			$args['customfields']['rtmpenable
 			return $dash_str;
 		}
 
-		function mediacp_DetectUpgradeServiceID($params){
-
-		# If domain is empty, service has not been provisioned
-			if ( empty($params['domain']) ) return false;
-
-			$ServiceData = mediacp_AdminServicesTabFieldsGet($params);
-
-
-			if ( $ServiceData['CustomerID'] == '' || $ServiceData['CustomerID'] == 0 ){
-
-			# Attempt to Locate & Update CustomerID
-				$api = array(
-					"path"		=> $params['serverhostname'],
-					"rpc"		=> "admin.user_update",
-					"args"		=> array(
-						"auth"			=> $params['serveraccesshash'],
-						"username"		=> $params['clientsdetails']['email']
-					)
-				);
-				$return = mediacp_api( $api, $params );
-				if ( isset($return['id']) && is_numeric($return['id']) ){
-					mediacp_AdminServicesTabFieldsUpdate($params, array("CustomerID"=>$return['id']));
-				}else{
-					mediacp_AdminServicesTabFieldsUpdate($params, array("CustomerID"=>'COULD NOT DETERMINE'));
-				}
-			}
-
-			if ( $ServiceData['ServiceID'] == '' || $ServiceData['ServiceID'] == 0 ){
-
-				$api = array(
-					"path"		=> $params['serverhostname'],
-					"rpc"		=> "service.overview",
-					"args"		=> array(
-						"auth"			=> $params['serveraccesshash'],
-						"unique_id"		=> $ServiceData['PublishName']
-					)
-				);
-
-				if ( empty($ServiceData['PublishName']) ){
-					unset($api['args']['unique_id']);
-                # Attempt to Locate & Update ServiceID based on domain param
-					$api['args']['portbase'] = @explode(':', $params['domain'])[1];
-				}
-
-				$return = mediacp_api( $api, $params );
-				if ( isset($return['serverData']['id']) && is_numeric($return['serverData']['id']) ){
-					mediacp_AdminServicesTabFieldsUpdate($params, array("ServiceID"=>$return['serverData']['id']));
-					mediacp_AdminServicesTabFieldsUpdate($params, array("PublishName"=>$return['serverData']['unique_id']));
-				}else{
-					mediacp_AdminServicesTabFieldsUpdate($params, array("ServiceID"=>'0'));
-				}
-
-			}
-
-		}
-
 		function mediacp_DetectUpgradeDatabase(){
 
 			$products = Capsule::table('tblproducts')->where('servertype', 'mediacp');
@@ -1460,132 +754,302 @@ if ( isset($configoptions['RTMP Service']) )			$args['customfields']['rtmpenable
 			return true;
 		}
 
-			function mediacp_get_panel_url($params){
+function mediacp_TestConnection(array $params)
+{
+    try {
+        (new Panel($params))->profile();
+        return ['success' => true];
+    } catch (Throwable $e) {
+        return ['success' => false, 'error' => mediacp_error($e)];
+    }
+}
 
-				$hostname = $params['serverhostname'];
-				$port = $params['serverport'];
-				$ssl = $params['serversecure'];
+function mediacp_CreateAccount(array $params)
+{
+    try {
+        mediacp_checkAndUpdateDatabase();
+        $config = mediacp_GetConfiguration($params);
+        $fields = mediacp_AdminServicesTabFieldsGet($params);
+        $panel = new Panel($params);
+        $profile = $panel->profile();
+        $reseller = (int) $config['resellerplan'];
+        if ($reseller && empty($profile['account_management'])) {
+            return 'Upgrade MediaCP before provisioning reseller accounts.';
+        }
+        if ($reseller && !$profile['is_admin']) {
+            return 'An administrator API key is required to provision reseller accounts.';
+        }
+        if (($params['status'] ?? '') === 'Active' || $fields['ServiceID']) {
+            return 'This WHMCS service already has a MediaCP account. Verify its mapping before provisioning.';
+        }
+        $client = $params['clientsdetails'];
+        $shared = $config['usernametype'] !== 'Individual Accounts';
+        $username = $shared ? trim($client['email']) : (trim($params['username']) ?: 'stream' . $params['serviceid']);
+        $password = $shared ? mediacp_getClientPassword($params['userid']) : ($params['password'] ?: bin2hex(random_bytes(12)));
+        $customer = (int) $fields['CustomerID'];
+        if (!$customer && $shared && !$reseller) {
+            // Only reuse an account already linked to this client on this WHMCS server.
+            $customer = (int) Capsule::table('mod_mediacp_fields as f')
+                ->join('tblhosting as h', 'h.id', '=', 'f.service_id')
+                ->join('tblproducts as p', 'p.id', '=', 'h.packageid')
+                ->where('p.servertype', 'mediacp')->whereIn('p.configoption9', ['', '0'])
+                ->where('h.server', $params['serverid'])->where('h.userid', $params['userid'])
+                ->where('h.username', $username)->where('f.CustomerID', '>', 0)->value('f.CustomerID');
+        }
+        if ($customer) {
+            $account = $panel->request("user/show/$customer");
+            if (($account['username'] ?? '') !== $username || !empty($account['user_level'])
+                || (int) ($account['reseller_plan'] ?? 0) !== $reseller) {
+                return 'Check the linked MediaCP customer before retrying.';
+            }
+        } else {
+            $data = [
+                'username' => $username, 'password' => $password, 'user_email' => $client['email'],
+                'name' => trim($client['firstname'] . ' ' . $client['lastname']),
+            ];
+            if ($reseller) {
+                $data['reseller_plan'] = $reseller;
+            }
+            $result = $panel->request('user/store', $data);
+            $customer = (int) ($result['user']['id'] ?? 0);
+            if (!$customer || $result['user']['username'] !== $username) {
+                return 'Check the newly created MediaCP customer before retrying.';
+            }
+        }
+        mediacp_AdminServicesTabFieldsUpdate($params, ['CustomerID' => $customer]);
+        $hosting = Capsule::table('tblhosting')->where('id', $params['serviceid']);
+        $hosting->update(['username' => $username, 'password' => encrypt($password)]);
+        if ($reseller) {
+            $hosting->update(['domain' => 'reseller-' . $customer]);
+            return 'success';
+        }
+        $args = mediacp_ProcessServiceOptions([
+            'userid' => $customer, 'plugin' => $config['serviceplugin'], 'sourceplugin' => $config['sourceplugin'],
+            'maxuser' => $config['connections'], 'bitrate' => $config['bitrate'],
+            'quota' => $config['diskusage'], 'bandwidth' => $config['transfer'],
+            'password' => $password, 'adminpassword' => $password,
+            'customfields' => ['servicetype' => $config['servicetype']],
+        ], $params);
+        $args['adminpassword'] = $args['adminpassword'] ?? bin2hex(random_bytes(12));
+        if (Panel::isVideo($args)) {
+            $args['unique_id'] = $fields['PublishName'] ?: ($args['unique_id'] ?? '');
+            if ($args['unique_id'] === '') {
+                $args['unique_id'] = bin2hex(random_bytes(8));
+            }
+            $args['servicetype'] = $args['customfields']['servicetype'] ?: 'Live Streaming';
+        } else {
+            unset($args['customfields']['servicetype']);
+        }
+        $result = $panel->request('media-service/store', $args);
+        $id = (int) ($result['service_id'] ?? 0);
+        if (!$id) {
+            return 'MediaCP did not return a service ID. Check the panel before retrying.';
+        }
+        mediacp_AdminServicesTabFieldsUpdate($params, ['ServiceID' => $id]);
+        $service = $panel->service($id, $customer, $username, '', $params['serverhostname']);
+        mediacp_AdminServicesTabFieldsUpdate($params, ['PublishName' => $service['unique_id']]);
+        $hosting->update(['domain' => Panel::domain($service, $params['serverhostname']), 'dedicatedip' => $params['serverip']]);
+        return 'success';
+    } catch (Throwable $e) {
+        return mediacp_error($e);
+    }
+}
 
-				return [
-					'hostname' => $hostname,
-					'port' => $port,
-					'ssl' => $ssl,
-					'url' => ($ssl?'https://':'http://') . $hostname . ':' . $port,
-				];
-			}
+function mediacp_error(Throwable $error)
+{
+    return get_class($error) === RuntimeException::class ? $error->getMessage() : 'MediaCP operation failed. Check the service mapping and server configuration.';
+}
 
-			function mediacp_ListAccounts(array $params)
-			{
-				$accounts = [];
-				try {
+function mediacp_command(array $params, string $action, array $data = [])
+{
+    try {
+        $panel = new Panel($params);
+        $fields = mediacp_AdminServicesTabFieldsGet($params);
+        $id = (int) $fields['ServiceID'];
+        $customer = (int) $fields['CustomerID'];
+        if (!$customer || !$params['username']) {
+            return 'Check the MediaCP customer mapping.';
+        }
+        $reseller = !empty($params['configoption9']);
+        if ($reseller || $action === 'password') {
+            $account = $panel->request("user/show/$customer");
+            if (($account['username'] ?? '') !== $params['username'] || !empty($account['user_level'])
+                || $reseller !== !empty($account['reseller_plan']) || ($reseller && !$panel->profile()['is_admin'])) {
+                return 'Verify the customer mapping and API permissions.';
+            }
+            if ($action === 'delete') {
+                $panel->request("user/delete/$customer", []);
+            } else {
+                if ($action === 'password') {
+                    if (!$reseller) {
+                        $panel->service($id, $customer, $params['username'], $params['domain'], $params['serverhostname']);
+                    }
+                    $change = ['password' => $params['password']];
+                } elseif ($action === 'update') {
+                    $change = ['reseller_plan' => (int) $params['configoption9']];
+                } elseif (in_array($action, ['suspend', 'unsuspend'], true)) {
+                    $change = ['activated' => (int) ($action === 'unsuspend')];
+                } else {
+                    return 'This action requires a streaming service.';
+                }
+                $panel->request("user/update-account/$customer", ['username' => $params['username']] + $change);
+                if ($action === 'password' && $params['configoption8'] !== 'Individual Accounts') {
+                    mediacp_updateClientPassword($params['userid'], $params['password']);
+                }
+            }
+        } else {
+            $panel->profile();
+            $panel->service($id, $customer, $params['username'], $params['domain'], $params['serverhostname']);
+            try {
+                $panel->request("$id/media-service/$action", $data);
+            } catch (RuntimeException $e) {
+                // Some plugins return an empty suspension response after saving the reason.
+                if ($action !== 'suspend' || empty($panel->service($id, $customer, $params['username'], $params['domain'], $params['serverhostname'])['suspended'])) {
+                    throw $e;
+                }
+            }
+        }
+        if ($action === 'delete') {
+            // Keep the verified customer link for re-provisioning. Only reseller termination deletes the user.
+            mediacp_AdminServicesTabFieldsUpdate($params, ['CustomerID' => $reseller ? 0 : $customer, 'ServiceID' => 0, 'PublishName' => '']);
+        }
+        return 'success';
+    } catch (Throwable $e) {
+        return mediacp_error($e);
+    }
+}
 
-					$serverid = $params['serverid'];
-					$serverhostname = $params['serverhostname'];
-					$serverip = $params['serverip'];
-					$serverusername = $params['serverusername'];
-					$serverpassword = $params['serverpassword'];
-					$serveraccesshash = $params['serveraccesshash'];
-					$serversecure = $params['serversecure'];
+function mediacp_ChangePassword($params)
+{
+    return mediacp_command($params, 'password');
+}
 
-            # Run connection to retrieve usage for all domains/accounts on $serverid
-					$api = array(
-						"path"		=> $params['serverhostname'],
-						"rpc"		=> "admin.service_list",
-						"args"		=> array("auth"			=> $params['serveraccesshash'])
-					);
-					$return = mediacp_api( $api, $params );
+function mediacp_TerminateAccount($params)
+{
+    return mediacp_command($params, 'delete');
+}
 
-					if ( @$return['status'] == 'failed' && strpos(@$return['error'],'requested method admin.service_list does not exist') !== FALSE ){
-						return [
-                    'success'  => false, // Boolean value
-                    'error' => "Not supported with your version of MediaCP. Please upgrade MediaCP to version 2.9.11, 2.10.7 or newer.",
+function mediacp_SuspendAccount($params)
+{
+    return mediacp_command($params, 'suspend', ['reason' => $params['suspendreason'] ?? 'WHMCS suspension']);
+}
+
+function mediacp_UnsuspendAccount($params)
+{
+    return mediacp_command($params, 'unsuspend', ['reason' => 'WHMCS reactivation']);
+}
+
+function mediacp_ChangePackage($params)
+{
+    $options = mediacp_ProcessServiceOptions([
+        'plugin' => '', 'sourceplugin' => 'No Source', 'maxuser' => $params['configoption3'],
+        'bitrate' => $params['configoption4'], 'bandwidth' => $params['configoption5'], 'quota' => $params['configoption6'],
+    ], $params);
+    unset($options['plugin'], $options['sourceplugin'], $options['unique_id'], $options['password'], $options['adminpassword']);
+    $custom = $options['customfields'] ?? [];
+    unset($options['customfields'], $custom['servicetype']);
+    return mediacp_command($params, 'update', $options + $custom);
+}
+
+function mediacp_ClientAreaCustomButtonArray($params = [])
+{
+    if (!empty($params['configoption9'])) {
+        return [];
+    }
+    return ['Restart Service' => 'restart', 'Stop Service' => 'stop', 'Restart Source' => 'restartsource', 'Stop Source' => 'stopsource'];
+}
+
+function mediacp_AdminCustomButtonArray($params = [])
+{
+    return mediacp_ClientAreaCustomButtonArray($params) + ['Update Usage' => 'UsageUpdate'];
+}
+
+function mediacp_restart($params)
+{
+    return mediacp_command($params, 'restart-service');
+}
+
+function mediacp_stop($params)
+{
+    return mediacp_command($params, 'stop-service');
+}
+
+function mediacp_restartsource($params)
+{
+    return mediacp_command($params, 'restart-source');
+}
+
+function mediacp_stopsource($params)
+{
+    return mediacp_command($params, 'stop-source');
+}
+
+function mediacp_AdminLink($params)
+{
+    try {
+        $url = htmlspecialchars((new Panel($params))->origin(), ENT_QUOTES, 'UTF-8');
+        return '<a href="' . $url . '/" target="_blank" rel="noopener noreferrer">Login to Control Panel</a>';
+    } catch (RuntimeException $e) {
+        return '';
+    }
+}
+
+function mediacp_LoginLink($params)
+{
+    echo mediacp_AdminLink($params);
+}
+
+function mediacp_ListAccounts(array $params)
+{
+    try {
+        $panel = new Panel($params);
+        $profile = $panel->profile();
+        $users = [];
+        $accounts = [];
+        foreach ($panel->users() as $user) {
+            $users[$user['id']] = $user;
+            if ($profile['is_admin'] && !empty($user['reseller_plan']) && empty($user['user_level'])) {
+                $domain = 'reseller-' . $user['id'];
+                $accounts[] = [
+                    'domain' => $domain, 'uniqueIdentifier' => $domain, 'username' => $user['username'],
+                    'email' => $user['user_email'], 'product' => 'Reseller',
+                    'status' => !empty($user['activated']) ? 'Active' : 'Suspended', 'primaryip' => $params['serverip'],
                 ];
             }
-
-            if ( isset($return['status']) && isset($return['error']) ){
-            	return ['success'=>false,'error'=>$return['error']];
-            }
-
-            if ( @$return['status'] !== 'success' ){
-            	return 'ERROR: '.print_r($return,true);
-            }
-
-            // Call the remote api to obtain the list of accounts. Use the values provided by
-            // WHMCS in `$params`. (https://developers.whmcs.com/provisioning-modules/module-parameters/)
-            //$data = mymodule_call($params, 'listaccounts');
-
-            foreach ($return['data'] as $account) {
-                $domain = mediacp_ServiceDomain($params['serverhostname'], $account);
-            	$accounts[] = [
-                    // The remote accounts email address
-            		'email' => $account['user']['user_email'],
-                    // The remote accounts username
-            		'username' => $account['user']['username'],
-                    // The remote accounts primary domain name
-                    'domain' => $domain,
-                    // This can be one of the above fields or something different.
-                    // In this example, the unique identifier is the domain name
-                    //'uniqueIdentifier' => "{$account['slug']}",
-                    'uniqueIdentifier' => $domain,
-                    // The accounts package on the remote server
-            		'product' => "default",
-                    // The remote accounts primary IP Address
-            		'primaryip' => '1.2.3.4',
-                    // The remote accounts creation date (Format: Y-m-d H:i:s)
-            		'created' => date("Y-m-d H:i:s"),
-                    // The remote accounts status (Status::ACTIVE or Status::SUSPENDED)
-            		'status' => 'Active',
-            	];
-            }
-            #var_dump($accounts);exit;
-            // When returning the accounts, ensure that you return a success as a boolean
-            // and accounts as an array.
-            return [
-                'success'  => true, // Boolean value
-                'accounts' => $accounts,
-            ];
-        } catch (Exception $e) {
-        	return [
-                'success'  => false, // Boolean value
-                'error' => $e->getMessage(),
-            ];
         }
+        $owners = $profile['is_admin'] ? [0] : array_unique(array_merge([$profile['id']], array_keys($users)));
+        foreach ($owners as $owner) {
+            foreach ($panel->services($owner === $profile['id'] ? 0 : $owner) as $row) {
+                $domain = Panel::domain($row, $params['serverhostname']);
+                $accounts[] = [
+                    'domain' => $domain, 'uniqueIdentifier' => $domain, 'username' => $row['owner'],
+                    'email' => $users[$row['user_id']]['user_email'] ?? '', 'product' => Panel::product($row['plugin']),
+                    'status' => !empty($row['suspended']) ? 'Suspended' : 'Active', 'primaryip' => $params['serverip'],
+                ];
+            }
+        }
+        return ['success' => true, 'accounts' => $accounts];
+    } catch (Throwable $e) {
+        return ['success' => false, 'error' => mediacp_error($e)];
     }
+}
 
-    function mediacp_api( $api, $params )	{
+function mediacp_MetricProvider($params)
+{
+    require_once __DIR__ . '/lib/MetricsProvider.php';
+    return new MediaCP\WHMCS\MetricsProvider($params);
+}
 
-    	$panelUrl = mediacp_get_panel_url($params);
-
-
-		# RECORD PREREQUEST
-    	logModuleCall('mediacp_'.date("Ymd", filemtime(__FILE__)),$api['rpc'].'_prerequest',$api,'','');
-
-		# CHECK API KEY IS ENTERED CORRECTLY
-    	if ( strlen($api['args']['auth']) < 24 ) {
-    		logModuleCall('mediacp_'.date ("Ymd.", filemtime(__FILE__)),$api['rpc'] . '_apicheck',$api, '', "The provided API key for the server is not valid", array());
-    		return array('status'=>'failed', 'error'=>"The provided API key for the server is not valid. Refer to https://www.mediacp.net/documentation/whmcs-integration-guide/");
-    	}
-
-		# SSL Support
-    	$method = $panelUrl['ssl'] ? "IXR_ClientSSL" : "IXR_Client";
-
-    	$client = new $method($panelUrl['hostname'],'/system/rpc.php',$panelUrl['port'],10);
-    	$SubmitRequest = $client->query($api['rpc'], $api['args']);
-
-		# Debugging
-    	if ( !$SubmitRequest ) {
-    		if ( $client->getErrorMessage() == 'transport error - HTTP status was redirect' ){
-    			logModuleCall('mediacp_'.date ("Ymd.", filemtime(__FILE__)),$api['rpc'],$api, var_export($SubmitRequest, true), "There is a license issue with your MediaCP license at this address of {$api['path']}", array());
-    			return array('status'=>'failed', 'error'=>"There is a license issue with your MediaCP license at this address of {$api['path']}");
-    		}
-    		$errorcode = $client->getErrorCode();
-    		$errormessage = $client->getErrorMessage();
-    		logModuleCall('mediacp_'.date ("Ymd.", filemtime(__FILE__)),$api['rpc'],$api, var_export($SubmitRequest, true), $errorcode.':'.$errormessage);
-    		return array('status'=>'failed', 'error'=>$errormessage);
-    	}
-
-    	$response = $client->getResponse();
-		logModuleCall('mediacp_'.date ("Ymd.", filemtime(__FILE__)),$api['rpc'],$api, var_export($SubmitRequest, true), $response, array());
-
-    	return $response;
+function mediacp_UsageUpdate($params)
+{
+    try {
+        return Usage::update($params);
+    } catch (Throwable $e) {
+        return mediacp_error($e);
     }
+}
+
+function mediacp_ClientArea($params)
+{
+    return MediaCP\WHMCS\Overview::render($params);
+}

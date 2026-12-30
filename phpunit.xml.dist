@@ -2,7 +2,7 @@
 <phpunit
   bootstrap="tests/bootstrap.php"
   colors="true"
-  cacheDirectory=".phpunit.cache"
+  cacheResult="false"
 >
   <testsuites>
     <testsuite name="MediaCP WHMCS module">
