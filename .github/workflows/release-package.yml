@@ -1,0 +1,57 @@
+name: WHMCS release package
+
+on:
+  pull_request:
+    branches: [master]
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to package
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.sha }}
+          persist-credentials: false
+      - name: Build and verify the installable ZIP
+        run: |
+          git archive --format=zip --output=whmcs-onpremise.zip HEAD -- modules/
+          unzip -tq whmcs-onpremise.zip
+          unzip -Z1 whmcs-onpremise.zip > "$RUNNER_TEMP/entries.txt"
+          grep -Fx 'modules/servers/mediacp/mediacp.php' "$RUNNER_TEMP/entries.txt"
+          if grep -v '^modules/' "$RUNNER_TEMP/entries.txt"; then
+            echo "Unexpected path outside modules/"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: whmcs-onpremise
+          path: whmcs-onpremise.zip
+          if-no-files-found: error
+
+  attach:
+    if: github.event_name != 'pull_request'
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: whmcs-onpremise
+      - name: Attach ZIP to the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: gh release upload "$TAG" whmcs-onpremise.zip
