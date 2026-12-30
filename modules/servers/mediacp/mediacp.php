@@ -207,7 +207,8 @@ require_once __DIR__ . '/lib/Overview.php';
 			quota
 		*/
 
-			/* CONFIGURABLE OPTIOSN & VALIDATION */
+			// Package changes supply resource limits without the original plugin fields.
+            $args += ['plugin' => '', 'sourceplugin' => 'No Source'];
 			$configoptions = $params['configoptions'] ?? [];
 			$customfields = $params['customfields'] ?? [];
 

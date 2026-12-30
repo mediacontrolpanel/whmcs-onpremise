@@ -57,4 +57,20 @@ final class MediaCpModuleTest extends TestCase
         self::assertSame('Station One', $processed['unique_id']);
         self::assertSame('Main Feed', $processed['customfields']['shoutcast_streamname']);
     }
+
+    public function testServerSyncMatchesProvisionedDomains(): void
+    {
+        $audio = ['plugin' => 'icecast_kh', 'portbase' => 8020, 'unique_id' => 'audio'];
+        $video = ['plugin' => 'NginxRtmp', 'portbase' => 8030, 'unique_id' => 'live'];
+        self::assertSame('panel.test:8020', \MediaCP\WHMCS\Panel::domain($audio, 'panel.test'));
+        self::assertSame('live', \MediaCP\WHMCS\Panel::domain($video, 'panel.test'));
+    }
+
+    public function testPackageChangeNeedsOnlyResourceLimits(): void
+    {
+        $args = ['maxuser' => 50, 'bitrate' => 128, 'quota' => '600MB', 'bandwidth' => '3GB'];
+        $options = mediacp_ProcessServiceOptions($args, []);
+        self::assertSame(600, $options['quota']);
+        self::assertSame(3072, $options['bandwidth']);
+    }
 }
